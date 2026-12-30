@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ultron Live test</title>
+<style>body{background:#0b0204;color:#ffd9e0;font:16px system-ui;margin:0;padding:16px}input,select,button{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:10px;border:1px solid #d0103a;background:#1a060a;color:inherit;font:inherit}button{background:#8f0a22}pre{white-space:pre-wrap}</style></head><body>
+<h3>Ultron Live test</h3>
+<input id="key" type="password" placeholder="Paste your Gemini key" autocomplete="off">
+<select id="model"><option>gemini-4-live</option><option>gemini-live-1</option></select>
+<button id="go">Start</button><pre id="log"></pre>
+<script>
+const $=id=>document.getElementById(id),log=t=>{$('log').textContent=t+'\n'+$('log').textContent};
+let ws,mic,ctx,out,at=0,quiet=false,heard='';
+const fn=(name,description,p)=>({name,description,parameters:{type:'OBJECT',properties:{[p]:{type:'STRING'}},required:[p]}});
+function b64(u){let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s)}
+function play(data){const r=atob(data),f=new Float32Array(r.length/2);for(let i=0;i<f.length;i++){let v=r.charCodeAt(2*i)|r.charCodeAt(2*i+1)<<8;f[i]=(v>32767?v-65536:v)/32768}
+ const b=out.createBuffer(1,f.length,24000);b.copyToChannel(f,0);const s=out.createBufferSource();s.buffer=b;s.connect(out.destination);at=Math.max(at,out.currentTime);s.start(at);at+=b.duration}
+function stop(why){if(why)log(why);if(mic)mic.getTracks().forEach(t=>t.stop());if(ctx)ctx.close();const w=ws;ws=mic=ctx=null;if(w)w.close();$('go').textContent='Start'}
+async function start(){
+ const key=$('key').value.trim();if(!key){log('Paste your key first.');return}
+ $('go').textContent='Stop';out=out||new AudioContext();out.resume();
+ try{mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){stop('Microphone blocked: '+e.message);return}
+ const w=ws=new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key='+encodeURIComponent(key));
+ w.onopen=()=>w.send(JSON.stringify({setup:{model:'models/'+$('model').value,generationConfig:{responseModalities:['AUDIO']},inputAudioTranscription:{},
+  systemInstruction:{parts:[{text:'You are Ultron, a calm, dry, slightly villainous assistant. Reply in the language the user speaks, including casual Hinglish. For phone actions call the function and say nothing. Speak only to answer questions or report failure.'}]},
+  tools:[{functionDeclarations:[fn('open_app','Open an app on the phone','app'),fn('phone_task','Do a multi-step task inside apps','task')]}]}}));
+ w.onmessage=async e=>{const m=JSON.parse(typeof e.data==='string'?e.data:await e.data.text());if(w!==ws)return;
+  if(m.setupComplete){log('Connected. Speak now.');listen()}
+  const c=m.serverContent;
+  if(c){if(c.inputTranscription)heard+=c.inputTranscription.text||'';
+   if(c.interrupted)at=0;
+   for(const p of (c.modelTurn&&c.modelTurn.parts)||[])if(p.inlineData&&!quiet)play(p.inlineData.data);
+   if(c.turnComplete){if(heard)log('Heard: '+heard);heard='';quiet=false}}
+  if(m.toolCall){quiet=true;const res=m.toolCall.functionCalls.map(f=>{log('Command: '+f.name+' '+JSON.stringify(f.args));return{id:f.id,name:f.name,response:{result:'ok'}}});
+   w.send(JSON.stringify({toolResponse:{functionResponses:res}}))}};
+ w.onclose=e=>{if(w===ws)stop('Closed: '+e.code+' '+e.reason)};
+}
+function listen(){ctx=new AudioContext({sampleRate:16000});const src=ctx.createMediaStreamSource(mic),node=ctx.createScriptProcessor(2048,1,1);
+ node.onaudioprocess=e=>{if(!ws||ws.readyState!==1)return;const i=e.inputBuffer.getChannelData(0),p=new Int16Array(i.length);for(let k=0;k<i.length;k++)p[k]=Math.max(-1,Math.min(1,i[k]))*32767;
+  ws.send(JSON.stringify({realtimeInput:{audio:{data:b64(new Uint8Array(p.buffer)),mimeType:'audio/pcm;rate=16000'}}}))};
+ src.connect(node);node.connect(ctx.destination)}
+$('go').onclick=()=>ws||mic?stop('Stopped.'):start();
+</script></body></html>
